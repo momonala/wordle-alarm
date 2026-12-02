@@ -229,7 +229,11 @@ def solve_wordle(page, mode: GameMode, known_answer: str | None = None) -> Wordl
         if ad_continue_button.is_visible():
             ad_continue_button.click()
         close_button.click()
-        page.wait_for_timeout(1000)
+        page.wait_for_timeout(2000)
+        if close_button.is_visible():
+            # NYT sometimes reopens the How To Play modal right after it is closed
+            close_button.click()
+            page.wait_for_timeout(1000)
 
     wordle_state = WordleState()
 

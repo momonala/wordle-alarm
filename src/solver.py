@@ -223,7 +223,12 @@ def solve_wordle(page, mode: GameMode, known_answer: str | None = None) -> Wordl
     """
     if dismiss_cookie_banner(page):
         page.get_by_test_id(mode.value).click()
-        page.get_by_role("button", name="Close").click()
+        close_button = page.get_by_role("button", name="Close")
+        ad_continue_button = page.get_by_role("button", name="Continue to Wordle")
+        close_button.or_(ad_continue_button).first.wait_for()
+        if ad_continue_button.is_visible():
+            ad_continue_button.click()
+        close_button.click()
         page.wait_for_timeout(1000)
 
     wordle_state = WordleState()

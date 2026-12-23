@@ -9,17 +9,18 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "beautifulsoup4>=4.15.0",
+    "Flask",
+    "httpx[http2]>=0.29.0",
     "pandas>=3.0.6",
     "playwright",
+    "pyjwt[crypto]>=2.15.1",
     "python-dotenv>=1.2.4",
-    "requests",
     "schedule",
     "typer>=0.27.3",
 ]
 
 [tool.config]
-# This project is primarily configured via secrets in .env
-# No non-secret configuration needed currently
+flask_port = 5011
 
 [project.scripts]
 config = "src.config:main"

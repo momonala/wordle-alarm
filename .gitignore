@@ -83,6 +83,7 @@ secrets/
 # Project-specific generated files
 prototyping/
 cache/
+data/
 event_cache.json
 app_calendar_events.json
 recent_locations.html

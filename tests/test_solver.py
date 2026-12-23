@@ -1,4 +1,5 @@
 import pytest
+from playwright.sync_api import TimeoutError
 
 from src.solver import GameMode
 from src.solver import GuessNumber
@@ -6,7 +7,9 @@ from src.solver import Tile
 from src.solver import WordleSolveError
 from src.solver import WordleState
 from src.solver import filter_possible_words
+from src.solver import open_board
 from src.solver import solve_wordle
+from src.solver import solver_path
 
 
 def _tiles(word: str, states: str) -> list[Tile]:
@@ -50,12 +53,35 @@ class _NoMatches:
         return 0
 
 
+class _HiddenButton(_NoMatches):
+    first = property(lambda self: self)
+
+    def or_(self, other):
+        return self
+
+    def wait_for(self, timeout):
+        raise TimeoutError("no dialog")
+
+
+class _StartButton:
+    def __init__(self, name: str, clicked: list[str]):
+        self._name = name
+        self._clicked = clicked
+
+    def click(self):
+        self._clicked.append(self._name)
+
+
 class _BoardPage:
     def __init__(self, html: str):
         self._html = html
+        self.clicked: list[str] = []
 
     def get_by_role(self, role, name):
-        return _NoMatches()
+        return _HiddenButton()
+
+    def get_by_test_id(self, test_id):
+        return _StartButton(test_id, self.clicked)
 
     def locator(self, selector):
         return _NoMatches()
@@ -71,3 +97,24 @@ def test_solver_raises_when_feedback_leaves_no_candidate_words():
     with pytest.raises(WordleSolveError, match="No valid words") as exc:
         solve_wordle(page, GameMode.CONTINUE)
     assert exc.value.state.guess_words() == ["xqjzv"]
+
+
+def test_board_opens_when_nyt_shows_no_cookie_banner_or_dialog():
+    page = _BoardPage("")
+
+    open_board(page, GameMode.CONTINUE)
+
+    assert page.clicked == ["Continue"]
+
+
+def test_solver_path_continues_from_the_players_guesses():
+    assert solver_path(["trace", "spine", "globe"], "hedge") == ["judge", "hedge"]
+
+
+def test_solver_path_starts_from_scratch_and_stops_after_six_guesses():
+    assert solver_path([], "hedge")[0] == "trace"
+    assert len(solver_path(["brick"] * 4, "hedge")) == 2
+
+
+def test_solver_path_is_empty_once_solved():
+    assert solver_path(["hedge"], "hedge") == []

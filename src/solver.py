@@ -7,6 +7,7 @@ from time import sleep
 
 import pandas as pd
 from bs4 import BeautifulSoup
+from playwright.sync_api import TimeoutError
 
 from src.page_utils import dismiss_cookie_banner
 
@@ -21,6 +22,8 @@ MAX_GUESSES = 6
 # Our word list is wider than the list NYT accepts, so a guess can be rejected without
 # landing on the board. Cap total attempts so that can never loop forever.
 MAX_ATTEMPTS = MAX_GUESSES + 2
+DIALOG_TIMEOUT_MS = 10000
+FIRST_GUESS = "trace"
 
 
 class GameMode(Enum):
@@ -81,6 +84,10 @@ class WordleState:
     def num_guesses(self) -> int:
         """Get the number of guesses made."""
         return len([g for g in self.guesses.values() if g is not None])
+
+    @property
+    def is_over(self) -> bool:
+        return self.solved or self.max_guesses_reached
 
     @property
     def max_guesses_reached(self) -> bool:
@@ -214,27 +221,34 @@ def extract_revealed_answer(page) -> str | None:
     return None
 
 
+def open_board(page, mode: GameMode) -> None:
+    """Get from the landing page to the board, past the dialogs NYT shows to some players."""
+    dismiss_cookie_banner(page)
+    page.get_by_test_id(mode.value).click()
+
+    close_button = page.get_by_role("button", name="Close")
+    ad_continue_button = page.get_by_role("button", name="Continue to Wordle")
+    try:
+        close_button.or_(ad_continue_button).first.wait_for(timeout=DIALOG_TIMEOUT_MS)
+    except TimeoutError:
+        return
+    if ad_continue_button.is_visible():
+        ad_continue_button.click()
+    close_button.click()
+    page.wait_for_timeout(2000)
+    if close_button.is_visible():
+        # NYT sometimes reopens the How To Play modal right after it is closed
+        close_button.click()
+        page.wait_for_timeout(1000)
+
+
 def solve_wordle(page, mode: GameMode, known_answer: str | None = None) -> WordleState:
-    """Play out today's puzzle.
+    """Play out today's puzzle on an open board.
 
     If `known_answer` is given (from an earlier run that already saw the answer) it is
     played as the first guess. Should it turn out to be wrong — a stale cache, or NYT
     rejecting it — solving falls back to deriving guesses normally.
     """
-    if dismiss_cookie_banner(page):
-        page.get_by_test_id(mode.value).click()
-        close_button = page.get_by_role("button", name="Close")
-        ad_continue_button = page.get_by_role("button", name="Continue to Wordle")
-        close_button.or_(ad_continue_button).first.wait_for()
-        if ad_continue_button.is_visible():
-            ad_continue_button.click()
-        close_button.click()
-        page.wait_for_timeout(2000)
-        if close_button.is_visible():
-            # NYT sometimes reopens the How To Play modal right after it is closed
-            close_button.click()
-            page.wait_for_timeout(1000)
-
     wordle_state = WordleState()
 
     if mode == GameMode.CONTINUE:
@@ -243,11 +257,9 @@ def solve_wordle(page, mode: GameMode, known_answer: str | None = None) -> Wordl
         logger.debug("Parsed existing game state")
         logger.debug(wordle_state)
     elif not known_answer:
-        # Open with "trace" — pointless when the answer is already known
-        first_guess = "trace"
-        guess_word(page, first_guess)
+        guess_word(page, FIRST_GUESS)
         wordle_state = parse_wordle_tiles(page.content(), wordle_state)
-        logger.debug(f"First guess: {first_guess}")
+        logger.debug(f"First guess: {FIRST_GUESS}")
         logger.debug(wordle_state)
 
     # Continue guessing until we win or run out of guesses
@@ -288,49 +300,28 @@ def solve_wordle(page, mode: GameMode, known_answer: str | None = None) -> Wordl
     raise WordleSolveError("Failed to solve Wordle in 6 guesses", wordle_state, extract_revealed_answer(page))
 
 
-def solve_wordle_for_target(target_word: str, first_guess: str = "trace") -> WordleState:
-    """Solve Wordle for a specific target word and return the complete WordleState.
+def score_board(words: list[str], answer: str) -> WordleState:
+    """Build the board that guessing `words` in order gives."""
+    board = WordleState()
+    for number, word in enumerate(words, start=1):
+        board.set_guess(GuessNumber(number), _evaluate_guess(word, answer))
+    return board
 
-    Args:
-        target_word: The 5-letter target word to solve for
-        first_guess: The first word to guess (default: "trace")
 
-    Returns:
-        WordleState with all guesses and their results
-
-    Raises:
-        ValueError: If target_word is not 5 letters
-        RuntimeError: If unable to solve in 6 guesses
-    """
-    if len(target_word) != 5:
-        raise ValueError(f"Target word must be 5 letters, got {len(target_word)}")
-
-    target_word = target_word.lower()
-    wordle_state = WordleState()
-
-    # Make first guess
-    first_tiles = _evaluate_guess(first_guess, target_word)
-    wordle_state.set_guess(GuessNumber.FIRST, first_tiles)
-
-    # Continue guessing until we win or run out of guesses
-    for guess_num in range(2, 7):
-        filtered_words = filter_possible_words(wordle_state)
-
-        if len(filtered_words) == 0:
-            logger.warning("No valid words found!")
-            return wordle_state
-
-        next_guess = filtered_words.iloc[0]["word"]
-        next_tiles = _evaluate_guess(next_guess, target_word)
-        wordle_state.set_guess(GuessNumber(guess_num), next_tiles)
-
-        # Check if we won
-        if all(tile.state == "correct" for tile in next_tiles):
-            logger.debug(f"🥳 Solved '{target_word}' in {guess_num} guesses!")
-            return wordle_state
-
-    logger.warning(f"😭 Failed to solve '{target_word}' in 6 guesses")
-    return wordle_state
+def solver_path(words: list[str], answer: str) -> list[str]:
+    """Return the guesses the solver would make after `words`, without using the answer to choose them."""
+    path: list[str] = []
+    board = score_board(words, answer)
+    while not board.solved and not board.max_guesses_reached:
+        if board.num_guesses:
+            candidates = filter_possible_words(board)
+            if len(candidates) == 0:
+                break
+            path.append(candidates.iloc[0]["word"])
+        else:
+            path.append(FIRST_GUESS)
+        board = score_board(words + path, answer)
+    return path
 
 
 def _evaluate_guess(guess: str, target: str) -> list[Tile]:

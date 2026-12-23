@@ -17,6 +17,7 @@ echo "✅ Installing project dependencies with uv"
 uv sync
 
 service_name=$(uv run config --project-name)
+service_port=$(uv run config --flask-port)
 
 echo "📋 Configuration:"
 {
@@ -43,5 +44,12 @@ echo "✅ Enabling the service: projects_${service_name}.service"
 sudo systemctl enable projects_${service_name}.service
 sudo systemctl restart projects_${service_name}.service
 sudo systemctl status projects_${service_name}.service --no-pager
+
+echo "✅ Adding Cloudflared service"
+/home/mnalavadi/add_cloudflared_service.sh ${service_name}.mnalavadi.org $service_port
+echo "✅ Configuring Cloudflared DNS route"
+cloudflared tunnel route dns raspberrypi-tunnel ${service_name}.mnalavadi.org
+echo "✅ Restarting Cloudflared service"
+sudo systemctl restart cloudflared
 
 echo "✅ Setup completed successfully! 🎉"

@@ -1,27 +1,30 @@
 import logging
 import os
-import re
 import shutil
 from contextlib import contextmanager
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
-import requests
 import typer
-from playwright._impl._errors import TimeoutError
 from playwright.sync_api import sync_playwright
 
 from src.auth import load_cookies
-from src.daily_cache import load_answer
-from src.daily_cache import mark_played
-from src.daily_cache import store_answer
-from src.env import TELEGRAM_CHAT_ID
-from src.env import TELEGRAM_TOKEN
-from src.page_utils import dismiss_cookie_banner
+from src.nyt import NytError
+from src.nyt import fetch_today
+from src.push import send_push
 from src.solver import GameMode
 from src.solver import WordleSolveError
+from src.solver import WordleState
+from src.solver import open_board
+from src.solver import score_board
 from src.solver import solve_wordle
+from src.solver import solver_path
+from src.today import DayState
+from src.today import Game
+from src.today import Today
+from src.today import load_today
+from src.today import save_today
 
 logger = logging.getLogger(__name__)
 
@@ -73,18 +76,6 @@ def playwright_context(mode: RunMode = RunMode.REAL):
             browser.close()
 
 
-def send_telegram_alert(message: str):
-    """Send notification message to Telegram"""
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    payload = {"chat_id": TELEGRAM_CHAT_ID, "text": message}
-
-    try:
-        requests.post(url, json=payload, timeout=10)
-        logger.debug(f"{message}. Telegram alert sent.")
-    except Exception as e:
-        logger.error(f"Failed to send Telegram message: {e}")
-
-
 def dump_page_content_to_file(page) -> None:
     """Dump page content to a specified file."""
     page_content = page.content()
@@ -95,170 +86,120 @@ def dump_page_content_to_file(page) -> None:
     logger.debug("Page content dumped to tmp/wordle_page_dump.html")
 
 
-def get_wordle_stats(page) -> dict[str, int]:
-    html = page.content()
-    patterns = {
-        "played": r"Number of games played, (\d+)",
-        "win_percentage": r"Win percentage, (\d+)",
-        "current_streak": r"Current Streak count, (\d+)",
-        "max_streak": r"Max Streak count, (\d+)",
-    }
-    return {
-        key: int(re.search(pattern, html).group(1)) if re.search(pattern, html) else None
-        for key, pattern in patterns.items()
-    }
-
-
-def open_stats_panel(page) -> dict[str, int]:
-    """Open the latest results modal and return the parsed stats."""
-    dismiss_cookie_banner(page)
-
-    def _click_button(test_id: str, role_name: str) -> None:
-        button = page.get_by_test_id(test_id)
-        if not button.count():
-            button = page.get_by_role("button", name=role_name)
-        button.click()
-
-    _click_button("Admire Puzzle", "Admire Puzzle")
-    page.wait_for_timeout(WAIT_FOR_LOAD_TIME_MS)
-
-    _click_button("See Results", "See Results")
-    page.wait_for_timeout(WAIT_FOR_LOAD_TIME_MS)
-
-
-def _format_solve_failure(label: str, error: WordleSolveError) -> str:
-    """Build a Telegram message with every guess made plus the revealed answer."""
-    lines = [f"❌ {label}: failed ❌"]
-    lines.extend(error.state.guess_words())
-    lines.append(f"answer: {error.answer.upper()}" if error.answer else "answer: unknown")
-    return "\n".join(lines)
-
-
-def _auto_solve_and_report(page, game_mode: GameMode, label: str) -> None:
-    """Run the solver and report the outcome — win or loss — to Telegram."""
-    known_answer = load_answer()
-    if known_answer:
-        logger.debug(f"Using answer cached earlier today: {known_answer}")
-    try:
-        state = solve_wordle(page, game_mode, known_answer=known_answer)
-    except WordleSolveError as e:
-        logger.error(f"Wordle solve failed: {e}")
-        send_telegram_alert(_format_solve_failure(label, e))
-        return
-
-    send_telegram_alert(
-        f"👀 Wordle auto-solved in {state.num_guesses} guesses! 👀\n" + "\n".join(state.guess_words())
-    )
-
-
 def _is_late_night() -> bool:
     return datetime.now().hour > 22
 
 
-class DayState(Enum):
-    NOT_STARTED = "not_started"
-    IN_PROGRESS = "in_progress"
-    DONE = "done"
+def refresh_today() -> Today:
+    """Look up the answer and the player's game, and work out how the solver would play on."""
+    answer, board = fetch_today()
+    words = board.guess_words()
+    played = [] if board.is_over else words
+    path = played + solver_path(played, answer)
+
+    today = load_today()
+    today.answer = answer
+    today.mine = today.mine if today.autosolve else Game.from_board(board)
+    today.solver = Game.from_board(score_board(path, answer), skip=len(played))
+    if board.is_over:
+        today.set_state(DayState.DONE)
+    else:
+        today.set_state(DayState.IN_PROGRESS if words else DayState.NOT_STARTED)
+    save_today(today)
+    return today
 
 
-def detect_day_state(page) -> DayState:
-    """Read today's phase from which start button the Wordle landing page offers."""
-    play_button = page.get_by_test_id(GameMode.PLAY.value).count()
-    continue_button = page.get_by_test_id(GameMode.CONTINUE.value).count()
-    if play_button:
-        return DayState.NOT_STARTED
-    if continue_button:
-        return DayState.IN_PROGRESS
-    return DayState.DONE
-
-
-def _nag_and_maybe_autosolve(page, alert: str, game_mode: GameMode) -> None:
-    send_telegram_alert(alert)
-    if _is_late_night():
-        _auto_solve_and_report(page, game_mode, "autosolver")
-
-
-def _log_stats(page) -> None:
+def check_wordle_status(mode: RunMode = RunMode.REAL) -> None:
+    """The timed check: nag about an unfinished puzzle, and finish it late at night."""
     try:
-        open_stats_panel(page)
-    except TimeoutError as e:
-        logger.error(f"Failed to open stats panel: {e}")
-        send_telegram_alert("Failed to open stats panel")
+        state = refresh_today().state
+    except NytError as e:
+        logger.error(f"Failed to read today's game: {e}")
+        send_push("Wordle check failed", str(e))
+        state = None
+
+    if state is DayState.DONE:
         return
-
-    stats = get_wordle_stats(page)
-    logger.debug(
-        f"Games Played: {stats['played']}, Win %: {stats['win_percentage']}, "
-        f"Current Streak: {stats['current_streak']}, Max Streak: {stats['max_streak']}"
-    )
+    if state is not None:
+        send_push("Wordle not finished" if state is DayState.IN_PROGRESS else "Wordle not played")
+    if _is_late_night():
+        solve_in_browser(mode)
 
 
-def handle_day_state(page, day_state: DayState) -> None:
-    match day_state:
-        case DayState.NOT_STARTED:
-            logger.debug("Game is not played today")
-            _nag_and_maybe_autosolve(page, "🚨 Wordle not played today! 🚨", GameMode.PLAY)
-        case DayState.IN_PROGRESS:
-            logger.debug("Game started today")
-            _nag_and_maybe_autosolve(page, "🚨 Wordle not finished today! 🚨", GameMode.CONTINUE)
-        case DayState.DONE:
-            logger.debug("Game is played today!")
-            mark_played()
-            _log_stats(page)
+def solve_now(mode: RunMode = RunMode.REAL) -> None:
+    """Finish today's puzzle now, unless it is already done."""
+    if refresh_today().state is not DayState.DONE:
+        solve_in_browser(mode)
 
 
-def check_wordle_status(mode: RunMode = RunMode.REAL) -> dict[str, bool]:
-    """Check if today's Wordle has been played."""
-    logger.debug(f"Starting Wordle check at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-
-    with playwright_context(mode) as browser:
-        context = browser.new_context()
-        # context = browser.new_context(storage_state="secrets/auth.json")
-        try:
-            page = context.new_page()
-
-            # Load and set cookies before navigating
-            cookies = load_cookies()
-            context.add_cookies(cookies)
-            logger.debug("Loaded cookies for authentication")
-
-            page.goto(WORDLE_URL, timeout=WAIT_FOR_LOAD_TIME_MS_LONG)
-            page.wait_for_timeout(10000)  # Pause to load the page
-
-            day_state = detect_day_state(page)
-            handle_day_state(page, day_state)
-        finally:
-            context.close()
-
-    return {"played_today": day_state is DayState.DONE}
-
-
-def play_wordle_incognito(mode: RunMode = RunMode.REAL) -> None:
-    """Play Wordle in incognito mode (no cookies) and report pass/fail via Telegram."""
-    logger.debug(f"Starting incognito Wordle play at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-
+def solve_in_browser(mode: RunMode = RunMode.REAL) -> None:
+    """Finish the puzzle on the player's account, and push the outcome once NYT has saved it."""
+    known_answer = load_today().answer
     with playwright_context(mode) as browser:
         context = browser.new_context()
         try:
+            context.add_cookies(load_cookies())
             page = context.new_page()
-
             page.goto(WORDLE_URL, timeout=WAIT_FOR_LOAD_TIME_MS_LONG)
             page.wait_for_timeout(10000)
 
+            game_mode = offered_game_mode(page)
+            if game_mode is None:
+                logger.info("NYT offers no game to play, so today's is already finished")
+                return
+            open_board(page, game_mode)
             try:
-                state = solve_wordle(page, GameMode.PLAY)
-                store_answer(state.guess_words()[-1])
-                send_telegram_alert(
-                    f"✅ autosolver [test] {state.num_guesses}/6! ✅\n" + "\n".join(state.guess_words())
-                )
-                logger.debug(f"Wordle Incognito solved successfully in {state.num_guesses} guesses")
+                board = solve_wordle(page, game_mode, known_answer=known_answer)
             except WordleSolveError as e:
-                if e.answer:
-                    store_answer(e.answer)
-                send_telegram_alert(_format_solve_failure("autosolver [test]", e))
                 logger.error(f"Wordle solve failed: {e}")
+                board = e.state
+            page.wait_for_timeout(WAIT_FOR_LOAD_TIME_MS)
         finally:
             context.close()
+    _report_solve(board)
+
+
+def offered_game_mode(page) -> GameMode | None:
+    """Read which start button the Wordle landing page shows; a finished game has neither."""
+    return next((mode for mode in GameMode if page.get_by_test_id(mode.value).count()), None)
+
+
+def _report_solve(board: WordleState) -> None:
+    today = load_today()
+    today.autosolve = Game.from_board(board)
+    save_today(today)
+
+    score = f"{board.num_guesses if board.solved else 'X'}/6"
+    try:
+        is_saved = refresh_today().state is DayState.DONE
+    except NytError as e:
+        logger.error(f"Failed to confirm the solve: {e}")
+        is_saved = False
+    if not board.is_over:
+        send_push("Wordle auto-solve got stuck", f"{board.num_guesses}/6")
+    elif not is_saved:
+        send_push("Wordle solve not confirmed by NYT", score)
+    else:
+        send_push("Wordle solved" if board.solved else "Wordle lost", score)
+
+
+def rehearse_solve(mode: RunMode = RunMode.REAL) -> None:
+    """Play a throwaway game without cookies, to prove the browser solver still works."""
+    with playwright_context(mode) as browser:
+        context = browser.new_context()
+        try:
+            page = context.new_page()
+            page.goto(WORDLE_URL, timeout=WAIT_FOR_LOAD_TIME_MS_LONG)
+            page.wait_for_timeout(10000)
+            open_board(page, GameMode.PLAY)
+            try:
+                board = solve_wordle(page, GameMode.PLAY)
+            except WordleSolveError as e:
+                logger.error(f"Practice game failed: {e}")
+                board = e.state
+        finally:
+            context.close()
+    send_push("Wordle practice game", f"{board.num_guesses if board.solved else 'X'}/6")
 
 
 def main_cli(

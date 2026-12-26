@@ -50,7 +50,10 @@ def _send(title: str, body: str, transport: httpx.BaseTransport | None) -> None:
         "apns-priority": "10",
         "apns-expiration": str(now + EXPIRY_SEC),
     }
-    payload = {"aps": {"alert": {"title": title, "body": body}, "sound": "default"}, "app": "wordle"}
+    payload = {
+        "aps": {"alert": {"title": title, "body": body}, "sound": "default", "mutable-content": 1},
+        "app": "wordle",
+    }
     with httpx.Client(http2=True, timeout=10, transport=transport) as client:
         response = client.post(f"{APNS_HOST}/3/device/{device_token}", json=payload, headers=headers)
     if response.status_code != 200:

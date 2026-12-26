@@ -39,7 +39,7 @@ def test_push_matches_the_apns_contract(signing_key):
     assert request.headers["apns-topic"] == "org.mnalavadi.Hub"
     assert request.headers["apns-push-type"] == "alert"
     assert json.loads(request.content) == {
-        "aps": {"alert": {"title": "Wordle solved", "body": "1/6"}, "sound": "default"},
+        "aps": {"alert": {"title": "Wordle solved", "body": "1/6"}, "sound": "default", "mutable-content": 1},
         "app": "wordle",
     }
     token = request.headers["authorization"].removeprefix("bearer ")

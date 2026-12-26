@@ -79,7 +79,7 @@ Checks run daily at 10:00, 17:00, 20:00, 22:30 and 23:30. A practice game runs o
 ### How checks and solves work
 
 - **Checks** read today's answer and your guesses from the calls NYT's own Wordle page makes. They are undocumented, so any unexpected reply raises an alert.
-- **Solves** play your real game in a browser, so NYT saves the game and streak itself. They normally play the known answer straight away. "Solved" is only reported once NYT confirms it.
+- **Solves** play your real game in a browser, so NYT saves the game and streak itself. They play the solver's own guesses, and use the known answer only on the sixth guess or if the solver gets stuck. "Solved" is only reported once NYT confirms it.
 - **At 23:30** an unfinished puzzle is solved automatically, even if the check failed.
 - **The practice game** plays without your login, to show that the browser solver still works.
 

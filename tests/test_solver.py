@@ -8,6 +8,7 @@ from src.solver import WordleSolveError
 from src.solver import WordleState
 from src.solver import filter_possible_words
 from src.solver import open_board
+from src.solver import score_board
 from src.solver import solve_wordle
 from src.solver import solver_path
 
@@ -118,3 +119,79 @@ def test_solver_path_starts_from_scratch_and_stops_after_six_guesses():
 
 def test_solver_path_is_empty_once_solved():
     assert solver_path(["hedge"], "hedge") == []
+
+
+class _LiveBoard:
+    """A board that scores typed words like NYT, and leaves rejected ones sitting unscored in the row."""
+
+    def __init__(self, answer: str, played: tuple[str, ...] = (), rejects: tuple[str, ...] = ()):
+        self.keyboard = self
+        self.words = list(played)
+        self._answer = answer
+        self._rejects = rejects
+        self._typed = ""
+
+    def type(self, char, delay):
+        self._typed = (self._typed + char)[:5]
+
+    def press(self, key):
+        if key == "Backspace":
+            self._typed = self._typed[:-1]
+        elif self._typed not in self._rejects:
+            self.words.append(self._typed)
+            self._typed = ""
+
+    def locator(self, selector):
+        return _NoMatches()
+
+    def content(self) -> str:
+        board = score_board(self.words, self._answer)
+        rows = [[(t.letter, t.state) for t in tiles] for tiles in board.guesses.values() if tiles]
+        rows.append([(letter, "tbd") for letter in self._typed])
+        return "".join(
+            '<div class="Row-module_row__pwpBq">'
+            + "".join(f'<div data-testid="tile" data-state="{state}">{letter}</div>' for letter, state in row)
+            + "</div>"
+            for row in rows
+        )
+
+
+@pytest.fixture
+def no_sleep(monkeypatch):
+    monkeypatch.setattr("src.solver.sleep", lambda seconds: None)
+
+
+def test_solve_plays_the_solvers_guesses_even_when_the_answer_is_known(no_sleep):
+    page = _LiveBoard("react")
+
+    assert solve_wordle(page, GameMode.PLAY, known_answer="react").solved
+    assert page.words == ["trace", "react"]
+
+
+def test_solve_continues_the_players_game_with_the_predicted_guesses(no_sleep):
+    page = _LiveBoard("hedge", played=("trace", "spine", "globe"))
+
+    solve_wordle(page, GameMode.CONTINUE, known_answer="hedge")
+
+    assert page.words[3:] == ["judge", "hedge"]
+
+
+def test_solve_plays_the_known_answer_on_the_last_guess(no_sleep):
+    page = _LiveBoard("hedge", played=("brick",) * 5)
+
+    assert solve_wordle(page, GameMode.CONTINUE, known_answer="hedge").solved
+    assert page.words[5:] == ["hedge"]
+
+
+def test_solve_plays_the_known_answer_after_nyt_rejects_a_guess(no_sleep):
+    page = _LiveBoard("hedge", played=("trace", "spine", "globe"), rejects=("judge",))
+
+    assert solve_wordle(page, GameMode.CONTINUE, known_answer="hedge").solved
+    assert page.words[3:] == ["hedge"]
+
+
+def test_solve_tries_another_word_after_a_rejection_when_the_answer_is_unknown(no_sleep):
+    page = _LiveBoard("hedge", played=("trace", "spine", "globe"), rejects=("judge",))
+
+    assert solve_wordle(page, GameMode.CONTINUE).solved
+    assert "judge" not in page.words

@@ -161,7 +161,7 @@ def test_timed_check_alerts_and_solves_only_after_22h(account, pushes, words, ho
     assert pushes == expected
 
 
-def test_remote_solve_plays_the_known_answer_at_any_hour(account, pushes):
+def test_remote_solve_passes_the_known_answer_at_any_hour(account, pushes):
     nyt = account(["trace"], hour=10)
 
     main.solve_now()

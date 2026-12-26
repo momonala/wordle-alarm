@@ -24,6 +24,8 @@ MAX_GUESSES = 6
 MAX_ATTEMPTS = MAX_GUESSES + 2
 DIALOG_TIMEOUT_MS = 10000
 FIRST_GUESS = "trace"
+WORD_LENGTH = 5
+SCORED_TILE_STATES = {"correct", "present", "absent"}
 
 
 class GameMode(Enum):
@@ -110,6 +112,12 @@ def guess_word(page, word: str):
     sleep(2)
 
 
+def clear_rejected_guess(page) -> None:
+    """Delete the letters NYT leaves on the board when it rejects a word."""
+    for _ in range(WORD_LENGTH):
+        page.keyboard.press("Backspace")
+
+
 def parse_wordle_tiles(html: str, wordle_state: WordleState) -> WordleState:
     soup = BeautifulSoup(html, "html.parser")
     rows = soup.find_all("div", {"class": "Row-module_row__pwpBq"})
@@ -120,10 +128,10 @@ def parse_wordle_tiles(html: str, wordle_state: WordleState) -> WordleState:
         for i, tile in enumerate(tiles):
             letter = tile.text.lower()
             state = tile.get("data-state")
-            if state and state != "empty":
+            if state in SCORED_TILE_STATES:
                 tile = Tile(pos=i + 1, letter=letter, state=state)
                 guess.append(tile)
-        if guess:
+        if len(guess) == WORD_LENGTH:
             wordle_state.set_guess(GuessNumber(idx + 1), guess)
 
     return wordle_state
@@ -243,61 +251,53 @@ def open_board(page, mode: GameMode) -> None:
 
 
 def solve_wordle(page, mode: GameMode, known_answer: str | None = None) -> WordleState:
-    """Play out today's puzzle on an open board.
+    """Play out today's puzzle on an open board, with the guesses `solver_path` predicts.
 
-    If `known_answer` is given (from an earlier run that already saw the answer) it is
-    played as the first guess. Should it turn out to be wrong — a stale cache, or NYT
-    rejecting it — solving falls back to deriving guesses normally.
+    `known_answer` protects the streak: it is played only on the last guess, or once the
+    solver is stuck because NYT rejected its word or no candidates are left.
     """
     wordle_state = WordleState()
-
     if mode == GameMode.CONTINUE:
-        # Pick up whatever has already been played today
         wordle_state = parse_wordle_tiles(page.content(), wordle_state)
-        logger.debug("Parsed existing game state")
-        logger.debug(wordle_state)
-    elif not known_answer:
-        guess_word(page, FIRST_GUESS)
-        wordle_state = parse_wordle_tiles(page.content(), wordle_state)
-        logger.debug(f"First guess: {FIRST_GUESS}")
-        logger.debug(wordle_state)
 
-    # Continue guessing until we win or run out of guesses
-    answer_tried = False
+    rejected: set[str] = set()
     attempts = 0
-    while not wordle_state.max_guesses_reached and attempts < MAX_ATTEMPTS:
+    while not wordle_state.is_over and attempts < MAX_ATTEMPTS:
         attempts += 1
-        guess_num = wordle_state.num_guesses + 1
-        if known_answer and not answer_tried:
-            # Take the free win; only worth one attempt in case the answer is stale
-            next_guess = known_answer
-            answer_tried = True
-            logger.debug(f"Guess {guess_num}: {next_guess} (cached answer)")
-        else:
-            filtered_words = filter_possible_words(wordle_state)
-            logger.debug(f"Filtered {len(filtered_words)} words")
-
-            if len(filtered_words) == 0:
-                logger.error("No valid words found!")
-                raise WordleSolveError("No valid words found!", wordle_state, extract_revealed_answer(page))
-
-            next_guess = filtered_words.iloc[0]["word"]
-            logger.debug(f"Guess {guess_num}: {next_guess}")
+        next_guess = _choose_guess(wordle_state, rejected, known_answer)
+        if next_guess is None:
+            logger.error("No valid words found!")
+            raise WordleSolveError("No valid words found!", wordle_state, extract_revealed_answer(page))
 
         guesses_before = wordle_state.num_guesses
+        logger.debug(f"Guess {guesses_before + 1}: {next_guess}")
         guess_word(page, next_guess)
-
         wordle_state = parse_wordle_tiles(page.content(), wordle_state)
         logger.debug(wordle_state)
 
         if wordle_state.num_guesses == guesses_before:
             logger.warning(f"Guess '{next_guess}' was rejected by NYT — not counted as a guess")
+            rejected.add(next_guess)
+            clear_rejected_guess(page)
 
-        if wordle_state.solved:
-            logger.debug(f"Won in {wordle_state.num_guesses} guesses!")
-            return wordle_state
-
+    if wordle_state.solved:
+        return wordle_state
     raise WordleSolveError("Failed to solve Wordle in 6 guesses", wordle_state, extract_revealed_answer(page))
+
+
+def _choose_guess(board: WordleState, rejected: set[str], known_answer: str | None) -> str | None:
+    if board.num_guesses:
+        candidates = [word for word in filter_possible_words(board)["word"] if word not in rejected]
+    else:
+        candidates = [word for word in [FIRST_GUESS] if word not in rejected]
+
+    is_last_guess = board.num_guesses == MAX_GUESSES - 1
+    can_play_answer = (
+        known_answer and known_answer not in rejected and known_answer not in board.guess_words()
+    )
+    if can_play_answer and (is_last_guess or rejected or not candidates):
+        return known_answer
+    return candidates[0] if candidates else None
 
 
 def score_board(words: list[str], answer: str) -> WordleState:

@@ -74,14 +74,14 @@ uv run main
 uv run src/scheduler.py
 ```
 
-Checks run daily at 10:00, 17:00, 20:00, 22:30 and 23:30. A practice game runs on Mondays at 10:05.
+By default, reminders run daily at 10:00, 17:00, 20:00 and 22:30, auto-solve at 23:30, and a practice game on Mondays at 10:05. Hub's Wordle settings can turn each one off and change the reminder and auto-solve times, which are in the server's local time. Changes apply without a restart.
 
 ### How checks and solves work
 
 - **Checks** read today's answer and your guesses from the calls NYT's own Wordle page makes. They are undocumented, so any unexpected reply raises an alert.
 - **Solves** play your real game in a browser, so NYT saves the game and streak itself. They play the solver's own guesses, and use the known answer only on the sixth guess or if the solver gets stuck. "Solved" is only reported once NYT confirms it.
-- **At 23:30** an unfinished puzzle is solved automatically, even if the check failed.
-- **The practice game** plays without your login, to show that the browser solver still works.
+- **Auto-solve** finishes an unfinished puzzle, even if the check failed.
+- **The practice game** plays without your login, to show that the browser solver still works. With "Quiet once played" on, it only alerts after you've finished today's puzzle if it fails.
 
 ## HTTP API
 
@@ -94,6 +94,8 @@ localhost only and relies on Cloudflare Access in front of `wordle-alarm.mnalava
 | `GET /api/solver` | The `solver` game with its guesses, even before the puzzle is finished |
 | `POST /api/check` | Look up today's state now, without alerting |
 | `POST /api/solve` | Finish today's puzzle now; does nothing if it is already done |
+| `GET /api/settings` | `reminders` (four of `{time, enabled}`), `auto_solve` (`{time, enabled}`), `practice_enabled` and `quiet_once_played` |
+| `PUT /api/settings` | Replace all the settings, in the same shape; `400` if anything is missing or invalid |
 | `POST /api/push-token` | Store the phone's push token (`{"token": "<hex>"}`) |
 
 Checks and solves return `202` and run in the scheduler loop, so only one browser is ever open.
@@ -111,6 +113,7 @@ wordle-alarm/
 │   ├── api.py                # HTTP API for Hub, and the queue of requested jobs
 │   ├── nyt.py                # Reads the answer and your game from NYT
 │   ├── today.py              # Today's state, answer and games
+│   ├── settings.py           # The alarm schedule edited from Hub
 │   ├── push.py               # Push notifications through APNs
 │   ├── auth.py               # Cookie loading/formatting for Playwright
 │   ├── page_utils.py         # Cookie-banner dismissal and other page helpers
@@ -125,7 +128,7 @@ wordle-alarm/
 │   ├── install.sh            # Linux setup script
 │   └── projects_wordle-alarm.service  # systemd unit file
 ├── cache/                    # Today's record (gitignored)
-├── data/                     # Phone's push token (gitignored)
+├── data/                     # Phone's push token and settings (gitignored)
 └── tmp/                      # Debug dumps (HTML pages)
 ```
 
@@ -173,7 +176,6 @@ flowchart LR
 | `GameMode.CONTINUE` | Game started but incomplete |
 | `WordleState` | Tracks all guesses and tile states |
 | `Tile` | Single letter with position and state (`correct`, `present`, `absent`) |
-| Late night | From 23:00 - a timed check also auto-solves |
 | `frequency` | Word commonality score in CSV, higher = more likely answer |
 
 ## Data Models

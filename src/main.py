@@ -2,7 +2,6 @@ import logging
 import os
 import shutil
 from contextlib import contextmanager
-from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
@@ -13,6 +12,7 @@ from src.auth import load_cookies
 from src.nyt import NytError
 from src.nyt import fetch_today
 from src.push import send_push
+from src.settings import load_settings
 from src.solver import GameMode
 from src.solver import WordleSolveError
 from src.solver import WordleState
@@ -86,10 +86,6 @@ def dump_page_content_to_file(page) -> None:
     logger.debug("Page content dumped to tmp/wordle_page_dump.html")
 
 
-def _is_late_night() -> bool:
-    return datetime.now().hour > 22
-
-
 def refresh_today() -> Today:
     """Look up the answer and the player's game, and work out how the solver would play on."""
     answer, board = fetch_today()
@@ -109,20 +105,25 @@ def refresh_today() -> Today:
     return today
 
 
-def check_wordle_status(mode: RunMode = RunMode.REAL) -> None:
-    """The timed check: nag about an unfinished puzzle, and finish it late at night."""
+def _read_state_or_alert() -> DayState | None:
     try:
-        state = refresh_today().state
+        return refresh_today().state
     except NytError as e:
         logger.error(f"Failed to read today's game: {e}")
         send_push("Wordle check failed", str(e))
-        state = None
+        return None
 
-    if state is DayState.DONE:
-        return
-    if state is not None:
+
+def check_wordle_status() -> None:
+    """The timed reminder: nag about an unfinished puzzle."""
+    state = _read_state_or_alert()
+    if state not in (None, DayState.DONE):
         send_push("Wordle not finished" if state is DayState.IN_PROGRESS else "Wordle not played")
-    if _is_late_night():
+
+
+def auto_solve(mode: RunMode = RunMode.REAL) -> None:
+    """The timed solve: finish the puzzle, even if today's game can't be read."""
+    if _read_state_or_alert() is not DayState.DONE:
         solve_in_browser(mode)
 
 
@@ -199,7 +200,19 @@ def rehearse_solve(mode: RunMode = RunMode.REAL) -> None:
                 board = e.state
         finally:
             context.close()
+    if board.solved and load_settings().quiet_once_played and _has_played():
+        return
     send_push("Wordle practice game", f"{board.num_guesses if board.solved else 'X'}/6")
+
+
+def _has_played() -> bool:
+    if load_today().state is DayState.DONE:
+        return True
+    try:
+        return refresh_today().state is DayState.DONE
+    except NytError as e:
+        logger.error(f"Failed to read today's game: {e}")
+        return False
 
 
 def main_cli(
@@ -214,7 +227,7 @@ def main_cli(
 ) -> None:
     """Check today's Wordle status."""
     configure_logging(mode)
-    check_wordle_status(mode=mode)
+    check_wordle_status()
 
 
 def main() -> None:

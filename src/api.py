@@ -9,6 +9,9 @@ from flask import jsonify
 from flask import request
 
 from src.push import save_device_token
+from src.settings import Settings
+from src.settings import load_settings
+from src.settings import save_settings
 from src.today import DayState
 from src.today import Game
 from src.today import load_today
@@ -74,6 +77,19 @@ def create_app(jobs: RemoteJobs) -> Flask:
     def solve():
         jobs.request(SOLVE)
         return jsonify(job=SOLVE), 202
+
+    @app.get("/api/settings")
+    def settings():
+        return jsonify(asdict(load_settings()))
+
+    @app.put("/api/settings")
+    def update_settings():
+        try:
+            updated = Settings.from_json(request.get_json())
+        except (KeyError, TypeError, ValueError) as e:
+            return jsonify(error=f"invalid settings: {e}"), 400
+        save_settings(updated)
+        return jsonify(asdict(updated))
 
     @app.post("/api/push-token")
     def push_token():

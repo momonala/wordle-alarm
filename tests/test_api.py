@@ -1,10 +1,13 @@
 import pytest
+import schedule
 
 from src import push
 from src import scheduler
 from src.api import RemoteJobs
 from src.api import create_app
 from src.nyt import NytError
+from src.settings import Alarm
+from src.settings import Settings
 from src.today import DayState
 from src.today import Game
 from src.today import Guess
@@ -126,6 +129,39 @@ def test_failed_check_is_silent_because_the_app_shows_it(client, jobs, runs, mon
 
     assert runs == []
     assert jobs.current is None
+
+
+def test_settings_are_saved_only_if_complete_and_valid(client):
+    defaults = client.get("/api/settings").json
+    assert [r["time"] for r in defaults["reminders"]] == ["10:00", "17:00", "20:00", "22:30"]
+    assert defaults["auto_solve"] == {"time": "23:30", "enabled": True}
+    changed = defaults | {"quiet_once_played": False, "auto_solve": {"time": "21:15", "enabled": False}}
+
+    assert client.put("/api/settings", json=changed).status_code == 200
+    for invalid in (
+        {},
+        changed | {"auto_solve": {"time": "25:00", "enabled": True}},
+        changed | {"practice_enabled": "no"},
+        changed | {"reminders": []},
+    ):
+        assert client.put("/api/settings", json=invalid).status_code == 400
+
+    assert client.get("/api/settings").json == changed
+
+
+def test_only_enabled_alarms_are_scheduled():
+    settings = Settings(auto_solve=Alarm("21:15"), practice_enabled=False)
+    settings.reminders[0].enabled = False
+
+    scheduler.schedule_jobs(settings)
+
+    assert sorted(str(job.at_time) for job in schedule.get_jobs()) == [
+        "17:00:00",
+        "20:00:00",
+        "21:15:00",
+        "22:30:00",
+    ]
+    schedule.clear()
 
 
 def test_push_token_is_saved_only_if_hex(client):

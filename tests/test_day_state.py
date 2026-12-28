@@ -1,15 +1,16 @@
-from datetime import datetime
-
 import pytest
 
 from src import main
 from src.nyt import NytError
+from src.settings import Settings
+from src.settings import save_settings
 from src.solver import GameMode
 from src.solver import WordleSolveError
 from src.solver import WordleState
 from src.solver import score_board
 from src.today import DayState
 from src.today import load_today
+from src.today import save_today
 
 ANSWER = "hedge"
 
@@ -88,7 +89,7 @@ def pushes(monkeypatch) -> list[tuple[str, str]]:
 
 @pytest.fixture
 def account(monkeypatch, pushes):
-    def _open(words: list[str], hour: int = 10) -> FakeNyt:
+    def _open(words: list[str]) -> FakeNyt:
         nyt = FakeNyt(words)
 
         class _Browser:
@@ -101,12 +102,6 @@ def account(monkeypatch, pushes):
             def __exit__(self, *exc):
                 return False
 
-        class _FixedDatetime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return cls(2026, 11, 10, hour, 30)
-
-        monkeypatch.setattr(main, "datetime", _FixedDatetime)
         monkeypatch.setattr(main, "playwright_context", _Browser)
         monkeypatch.setattr(main, "load_cookies", lambda: [])
         monkeypatch.setattr(main, "open_board", lambda page, mode: None)
@@ -145,24 +140,36 @@ def test_solver_plays_on_from_an_unfinished_game_and_from_scratch_otherwise(
 
 
 @pytest.mark.parametrize(
-    ("words", "hour", "expected"),
+    ("words", "expected"),
     [
-        ([], 22, [("Wordle not played", "")]),
-        ([], 23, [("Wordle not played", ""), ("Wordle solved", "1/6")]),
-        (["trace"], 23, [("Wordle not finished", ""), ("Wordle solved", "2/6")]),
-        ([ANSWER], 23, []),
+        ([], [("Wordle not played", "")]),
+        (["trace"], [("Wordle not finished", "")]),
+        ([ANSWER], []),
     ],
 )
-def test_timed_check_alerts_and_solves_only_after_22h(account, pushes, words, hour, expected):
-    account(words, hour)
+def test_reminder_alerts_only_while_the_puzzle_is_unfinished(account, pushes, words, expected):
+    nyt = account(words)
 
     main.check_wordle_status()
+
+    assert pushes == expected
+    assert nyt.solves == []
+
+
+@pytest.mark.parametrize(
+    ("words", "expected"),
+    [([], [("Wordle solved", "1/6")]), (["trace"], [("Wordle solved", "2/6")]), ([ANSWER], [])],
+)
+def test_auto_solve_finishes_only_an_unfinished_puzzle(account, pushes, words, expected):
+    account(words)
+
+    main.auto_solve()
 
     assert pushes == expected
 
 
 def test_remote_solve_passes_the_known_answer_at_any_hour(account, pushes):
-    nyt = account(["trace"], hour=10)
+    nyt = account(["trace"])
 
     main.solve_now()
 
@@ -182,21 +189,17 @@ def test_remote_solve_leaves_a_finished_game_alone(account, pushes):
     assert (nyt.solves, pushes) == ([], [])
 
 
-@pytest.mark.parametrize(("hour", "solves"), [(20, 0), (23, 1)])
-def test_streak_is_still_saved_late_when_the_api_fails(account, pushes, hour, solves):
-    nyt = account([], hour)
+def test_streak_is_still_saved_by_auto_solve_when_the_api_fails(account, pushes):
+    nyt = account([])
     nyt.error = NytError("NYT changed its reply")
 
-    main.check_wordle_status()
+    main.auto_solve()
 
-    assert len(nyt.solves) == solves
-    assert (
-        pushes
-        == [
-            ("Wordle check failed", "NYT changed its reply"),
-            ("Wordle solve not confirmed by NYT", "1/6"),
-        ][: 1 + solves]
-    )
+    assert len(nyt.solves) == 1
+    assert pushes == [
+        ("Wordle check failed", "NYT changed its reply"),
+        ("Wordle solve not confirmed by NYT", "1/6"),
+    ]
 
 
 def test_solve_nyt_did_not_save_is_not_reported_as_solved(account, pushes):
@@ -225,14 +228,34 @@ def test_failed_solve_is_done_only_when_guesses_run_out(account, pushes, plays, 
     assert load_today().state is state
 
 
-def test_rehearsal_reports_its_score_without_touching_today(account, pushes):
+def test_rehearsal_reports_its_score_without_recording_a_solve(account, pushes):
     nyt = account([])
     nyt.solver_plays = ["trace", ANSWER]
+    nyt.saves = False
 
     main.rehearse_solve()
 
     assert pushes == [("Wordle practice game", "2/6")]
-    assert load_today().state is None
+    assert load_today().autosolve is None
+
+
+@pytest.mark.parametrize(
+    ("played", "quiet", "solves", "count"),
+    [(True, True, True, 0), (True, False, True, 1), (False, True, True, 1), (True, True, False, 1)],
+)
+def test_practice_result_is_quiet_once_played_unless_it_failed(account, pushes, played, quiet, solves, count):
+    save_settings(Settings(quiet_once_played=quiet))
+    if played:
+        today = load_today()
+        today.state = DayState.DONE
+        save_today(today)
+    nyt = account([])
+    nyt.solver_plays = ["trace", ANSWER] if solves else ["brick"] * 5
+    nyt.saves = False
+
+    main.rehearse_solve()
+
+    assert len(pushes) == count
 
 
 def test_browser_context_closes_when_a_step_raises(monkeypatch, account):

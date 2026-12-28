@@ -11,11 +11,14 @@ from src.api import SOLVE
 from src.api import RemoteJobs
 from src.api import create_app
 from src.config import FLASK_PORT
+from src.main import auto_solve
 from src.main import check_wordle_status
 from src.main import refresh_today
 from src.main import rehearse_solve
 from src.main import solve_now
 from src.push import send_push
+from src.settings import Settings
+from src.settings import load_settings
 from src.today import DayState
 from src.today import load_today
 
@@ -42,6 +45,11 @@ def _check_wordle_status() -> None:
         logger.info("Wordle already played today, skipping check")
         return
     _run_and_alert_on_failure(check_wordle_status)
+
+
+def _auto_solve() -> None:
+    if not _is_played():
+        _run_and_alert_on_failure(auto_solve)
 
 
 def _rehearse_solve() -> None:
@@ -85,17 +93,30 @@ def run_remote_job(jobs: RemoteJobs, timeout: float = 1) -> None:
         jobs.finish(job)
 
 
+def schedule_jobs(settings: Settings) -> None:
+    """Replace every timed job with the ones `settings` turns on."""
+    schedule.clear()
+    for reminder in settings.reminders:
+        if reminder.enabled:
+            schedule.every().day.at(reminder.time).do(_check_wordle_status)
+    if settings.auto_solve.enabled:
+        schedule.every().day.at(settings.auto_solve.time).do(_auto_solve)
+    if settings.practice_enabled:
+        schedule.every().monday.at("10:05").do(_rehearse_solve)
+    logger.info(f"⏰ {schedule.get_jobs()}")
+
+
 if __name__ == "__main__":
     _install_browser()
-    times = ["10:00", "17:00", "20:00", "22:30", "23:30"]
-    for _time in times:
-        schedule.every().day.at(_time).do(_check_wordle_status)
-    schedule.every().monday.at("10:05").do(_rehearse_solve)
     logger.info("Init scheduler!")
-    logger.info(f"⏰ {schedule.get_jobs()}")
     remote_jobs = RemoteJobs()
     api = create_app(remote_jobs)
     Thread(target=api.run, kwargs={"host": "127.0.0.1", "port": FLASK_PORT}, daemon=True).start()
+    scheduled = None
     while True:
+        # `schedule` isn't thread-safe, so settings saved by the API thread are applied here.
+        if (settings := load_settings()) != scheduled:
+            schedule_jobs(settings)
+            scheduled = settings
         schedule.run_pending()
         run_remote_job(remote_jobs)

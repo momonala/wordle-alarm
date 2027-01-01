@@ -4,35 +4,18 @@
 
 Automated NYT Wordle checker that pushes alerts to the Hub iOS app if you haven't played, and auto-solves the puzzle late at night or on request.
 
-## Prerequisites
+## Setup
 
-- Python 3.12
-- uv (Python package manager)
-- Chromium (installed via Playwright)
-- An Apple push (APNs) key: `.p8` file, key ID and team ID
-- NYT Wordle cookies (for authenticated session)
+Needs Python 3.12+ and [uv](https://github.com/astral-sh/uv).
 
-## Installation
-
-1. Clone the repository:
+1. Install the dependencies and the browser:
    ```bash
-   git clone https://github.com/momonala/wordle-alarm.git
-   cd wordle-alarm
-   ```
-
-2. Install dependencies:
-   ```bash
-   curl -LsSf https://astral.sh/uv/install.sh | sh
    uv sync
-   ```
-
-3. Install Playwright browsers:
-   ```bash
    uv run playwright install chromium
    uv run playwright install-deps
    ```
 
-4. Copy `.env.example` to `.env` and fill in your credentials:
+2. Copy `.env.example` to `.env` and fill in the Apple push (APNs) key:
    ```
    APNS_KEY="-----BEGIN PRIVATE KEY-----
    ...
@@ -41,37 +24,19 @@ Automated NYT Wordle checker that pushes alerts to the Hub iOS app if you haven'
    APNS_TEAM_ID=your-team-id
    ```
 
-5. Export NYT cookies to `secrets/cookies.json`:
-   - Log into nytimes.com/games/wordle
-   - Use a browser extension to export cookies as JSON
-   - Save to `secrets/cookies.json`
+3. Log in at nytimes.com/games/wordle, export the cookies as JSON with a browser extension, and save them as
+   `secrets/cookies.json`. It is a list of objects with `name`, `value`, `domain`, `path`, `sameSite`, `secure`,
+   `httpOnly` and `expirationDate`. The `NYT-S` cookie is the login. When it runs out, Hub gets a
+   "NYT login expired" alert and the cookies need exporting again.
 
-   Required cookie format:
-   ```json
-   [
-     {
-       "name": "cookie-name",
-       "value": "cookie-value",
-       "domain": ".nytimes.com",
-       "path": "/",
-       "sameSite": "Lax",
-       "secure": true,
-       "httpOnly": false,
-       "expirationDate": 1234567890
-     }
-   ]
-   ```
+On the Pi it runs as `projects_wordle-alarm` on port 5011, and `install/install.sh` also installs Chromium.
+`deploy secrets` only syncs `.env`, so copy `secrets/cookies.json` to the Pi yourself.
 
 ## Running
 
-**Manual check:**
 ```bash
-uv run main
-```
-
-**Scheduled daemon:**
-```bash
-uv run src/scheduler.py
+uv run main                # check now, and push an alert if today's puzzle isn't finished
+uv run src/scheduler.py    # the service: schedule and HTTP API
 ```
 
 By default, reminders run daily at 10:00, 17:00, 20:00 and 22:30, auto-solve at 23:30, and a practice game on Mondays at 10:05. Hub's Wordle settings can turn each one off and change the reminder and auto-solve times, which are in the server's local time. Changes apply without a restart.
@@ -102,37 +67,7 @@ Checks and solves return `202` and run in the scheduler loop, so only one browse
 
 Pushes use Apple's sandbox host because Hub is development-signed. A failed push is only logged.
 
-## Project Structure
-
-```
-wordle-alarm/
-├── src/
-│   ├── main.py               # Entry point, Wordle status checker
-│   ├── solver.py             # Auto-solver algorithm and game state
-│   ├── scheduler.py          # Cron-like scheduler daemon
-│   ├── api.py                # HTTP API for Hub, and the queue of requested jobs
-│   ├── nyt.py                # Reads the answer and your game from NYT
-│   ├── today.py              # Today's state, answer and games
-│   ├── settings.py           # The alarm schedule edited from Hub
-│   ├── push.py               # Push notifications through APNs
-│   ├── auth.py               # Cookie loading/formatting for Playwright
-│   ├── page_utils.py         # Cookie-banner dismissal and other page helpers
-│   ├── config.py             # Non-secret config from pyproject.toml [tool.config]
-│   └── env.py                # Loads the APNs key from .env
-├── .env.example              # Stub credentials used in CI; copy to .env (gitignored)
-├── wordle-answers.csv        # Word list with frequency scores
-├── pyproject.toml            # Project dependencies
-├── secrets/
-│   └── cookies.json          # NYT session cookies (gitignored)
-├── install/
-│   ├── install.sh            # Linux setup script
-│   └── projects_wordle-alarm.service  # systemd unit file
-├── cache/                    # Today's record (gitignored)
-├── data/                     # Phone's push token and settings (gitignored)
-└── tmp/                      # Debug dumps (HTML pages)
-```
-
-## Architecture
+## How it fits together
 
 ```mermaid
 flowchart LR
@@ -168,45 +103,30 @@ flowchart LR
     Main -->|auto-solve| Solver
 ```
 
-## Key Concepts
+## Solver
 
-| Concept | Description |
-|---------|-------------|
-| `GameMode.PLAY` | Game not started today |
-| `GameMode.CONTINUE` | Game started but incomplete |
-| `WordleState` | Tracks all guesses and tile states |
-| `Tile` | Single letter with position and state (`correct`, `present`, `absent`) |
-| `frequency` | Word commonality score in CSV, higher = more likely answer |
+The first guess is always "trace". After that it drops every word in `wordle-answers.csv` that doesn't fit the
+tiles so far, and plays the remaining word with the highest `frequency` score. The list holds 14,854 words, more
+than NYT accepts, so a guess can be rejected. The solver then plays the known answer, or its next word if it has none (as in
+the practice game).
 
-## Data Models
+## Project structure
 
 ```
-WordleState
-├── guesses: dict[GuessNumber, list[Tile]]
-│   └── GuessNumber: FIRST through SIXTH
-└── Tile
-    ├── pos: int (1-5)
-    ├── letter: str
-    └── state: str (correct|present|absent)
+src/
+├── scheduler.py    # Entry point of the service: timed jobs, and jobs asked for over HTTP
+├── main.py         # Checks, solves and the practice game
+├── api.py          # HTTP API for Hub
+├── nyt.py          # Reads the answer and your game from NYT
+├── solver.py       # Solver, and playing its guesses in the browser
+├── today.py        # Today's state, answer and games
+├── settings.py     # The alarm schedule edited from Hub
+├── push.py         # Push notifications through APNs
+├── auth.py         # Loads the NYT cookies
+├── page_utils.py   # Dismisses NYT's cookie banner
+├── config.py       # Port and project name from pyproject.toml
+└── env.py          # Loads the APNs key from .env
+cache/today.json    # Today's record (gitignored)
+data/               # Phone's push token and alarm settings (gitignored)
+secrets/            # NYT cookies (gitignored)
 ```
-
-## Solver Algorithm
-
-1. Start with "trace" as first guess
-2. Parse tile states from page HTML
-3. Filter word list by:
-   - Correct letters in correct positions
-   - Present letters not in wrong positions
-   - Absent letters excluded (unless present elsewhere)
-4. Select highest-frequency remaining word
-5. Repeat until solved or 6 guesses exhausted
-
-## Storage
-
-| File | Purpose |
-|------|---------|
-| `secrets/cookies.json` | NYT authentication cookies |
-| `wordle-answers.csv` | 14,856 five-letter words with frequency scores |
-| `tmp/wordle_page_dump.html` | Debug: last page HTML dump |
-
-The push key comes from `.env`; NYT cookies from `secrets/cookies.json`.

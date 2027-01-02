@@ -1,3 +1,4 @@
+import csv
 import logging
 from dataclasses import dataclass
 from dataclasses import field
@@ -5,7 +6,6 @@ from enum import Enum
 from pathlib import Path
 from time import sleep
 
-import pandas as pd
 from bs4 import BeautifulSoup
 from playwright.sync_api import TimeoutError
 
@@ -16,7 +16,8 @@ logger = logging.getLogger(__name__)
 
 # Get path relative to project root (parent of src/)
 PROJECT_ROOT = Path(__file__).parent.parent
-WORDLE_WORDS = pd.read_csv(PROJECT_ROOT / "wordle-answers.csv")
+with (PROJECT_ROOT / "wordle-answers.csv").open(newline="") as f:
+    WORD_FREQUENCIES = {row["word"]: float(row["frequency"]) for row in csv.DictReader(f)}
 
 MAX_GUESSES = 6
 # Our word list is wider than the list NYT accepts, so a guess can be rejected without
@@ -144,7 +145,7 @@ def filter_possible_words(wordle_state: WordleState) -> list[str]:
 
     # If no guesses have been made, return all words
     if not any(guesses):
-        return WORDLE_WORDS
+        return list(WORD_FREQUENCIES)
 
     correct_pos = {}
     present_letters = set()
@@ -200,8 +201,7 @@ def filter_possible_words(wordle_state: WordleState) -> list[str]:
         return True
 
     # Filter words and sort by frequency
-    valid_words = WORDLE_WORDS[WORDLE_WORDS["word"].apply(is_valid)]
-    return valid_words.sort_values("frequency", ascending=False)
+    return sorted(filter(is_valid, WORD_FREQUENCIES), key=WORD_FREQUENCIES.__getitem__, reverse=True)
 
 
 class WordleSolveError(RuntimeError):
@@ -287,7 +287,7 @@ def solve_wordle(page, mode: GameMode, known_answer: str | None = None) -> Wordl
 
 def _choose_guess(board: WordleState, rejected: set[str], known_answer: str | None) -> str | None:
     if board.num_guesses:
-        candidates = [word for word in filter_possible_words(board)["word"] if word not in rejected]
+        candidates = [word for word in filter_possible_words(board) if word not in rejected]
     else:
         candidates = [word for word in [FIRST_GUESS] if word not in rejected]
 
@@ -315,9 +315,9 @@ def solver_path(words: list[str], answer: str) -> list[str]:
     while not board.solved and not board.max_guesses_reached:
         if board.num_guesses:
             candidates = filter_possible_words(board)
-            if len(candidates) == 0:
+            if not candidates:
                 break
-            path.append(candidates.iloc[0]["word"])
+            path.append(candidates[0])
         else:
             path.append(FIRST_GUESS)
         board = score_board(words + path, answer)

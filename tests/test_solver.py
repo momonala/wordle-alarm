@@ -24,7 +24,7 @@ def test_filter_keeps_only_words_matching_green_yellow_and_gray_feedback():
     state = WordleState()
     state.set_guess(GuessNumber.FIRST, _tiles("trace", "xygxx"))
 
-    words = list(filter_possible_words(state)["word"])
+    words = filter_possible_words(state)
 
     assert words
     for word in words:
@@ -37,7 +37,7 @@ def test_filter_keeps_answer_whose_letter_is_gray_once_and_green_elsewhere():
     state = WordleState()
     state.set_guess(GuessNumber.FIRST, _tiles("eerie", "xxyxg"))
 
-    assert "crane" in set(filter_possible_words(state)["word"])
+    assert "crane" in set(filter_possible_words(state))
 
 
 def test_solved_only_when_one_guess_is_all_green():

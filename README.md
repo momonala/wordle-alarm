@@ -29,7 +29,7 @@ Needs Python 3.12+ and [uv](https://github.com/astral-sh/uv).
    `httpOnly` and `expirationDate`. The `NYT-S` cookie is the login. When it runs out, Hub gets a
    "NYT login expired" alert and the cookies need exporting again.
 
-On the Pi it runs as `projects_wordle-alarm` on port 5011, and `install/install.sh` also installs Chromium.
+On the Pi it runs as `projects_wordle-alarm` on port 5011, and `deploy install` also installs Chromium.
 `deploy secrets` only syncs `.env`, so copy `secrets/cookies.json` to the Pi yourself.
 
 ## Running

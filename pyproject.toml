@@ -22,6 +22,15 @@ dependencies = [
 [tool.config]
 flask_port = 5011
 
+[tool.deploy]
+post_install = ["uv run playwright install chromium", "uv run playwright install-deps"]
+
+[tool.deploy.services.main]
+description = "Wordle Alarm"
+run = "src/scheduler.py"
+port = "flask_port"
+hostname = "wordle-alarm"
+
 [project.scripts]
 config = "src.config:main"
 main = "src.main:main"

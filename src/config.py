@@ -8,3 +8,4 @@ with _config_file.open("rb") as f:
 _tool_config = _config["tool"]["config"]
 
 FLASK_PORT = _tool_config["flask_port"]
+SERVICE_MONITOR_URL = _tool_config["service_monitor_url"]

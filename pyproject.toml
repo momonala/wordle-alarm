@@ -10,16 +10,15 @@ requires-python = ">=3.12"
 dependencies = [
     "beautifulsoup4>=4.15.0",
     "Flask",
-    "httpx[http2]>=0.29.0",
+    "httpx>=0.29.0",
     "playwright",
-    "pyjwt[crypto]>=2.15.1",
-    "python-dotenv>=1.2.4",
     "schedule",
     "typer>=0.27.3",
 ]
 
 [tool.config]
 flask_port = 5011
+service_monitor_url = "http://localhost:5001"
 
 [tool.deploy]
 post_install = ["uv run playwright install chromium", "uv run playwright install-deps"]

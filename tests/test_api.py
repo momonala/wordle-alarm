@@ -1,7 +1,6 @@
 import pytest
 import schedule
 
-from src import push
 from src import scheduler
 from src.api import RemoteJobs
 from src.api import create_app
@@ -162,11 +161,3 @@ def test_only_enabled_alarms_are_scheduled():
         "22:30:00",
     ]
     schedule.clear()
-
-
-def test_push_token_is_saved_only_if_hex(client):
-    assert client.post("/api/push-token", json={"token": "ab12"}).status_code == 200
-    assert client.post("/api/push-token", json={"token": "../x"}).status_code == 400
-    assert client.post("/api/push-token", json={}).status_code == 400
-
-    assert push.DEVICE_TOKEN_PATH.read_text() == "ab12"

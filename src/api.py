@@ -8,7 +8,6 @@ from flask import Flask
 from flask import jsonify
 from flask import request
 
-from src.push import save_device_token
 from src.settings import Settings
 from src.settings import load_settings
 from src.settings import save_settings
@@ -90,15 +89,6 @@ def create_app(jobs: RemoteJobs) -> Flask:
             return jsonify(error=f"invalid settings: {e}"), 400
         save_settings(updated)
         return jsonify(asdict(updated))
-
-    @app.post("/api/push-token")
-    def push_token():
-        body = request.get_json()
-        try:
-            save_device_token(body["token"])
-        except (KeyError, TypeError, ValueError):
-            return jsonify(error="token must be a hex string"), 400
-        return jsonify(status="ok")
 
     return app
 

@@ -15,22 +15,13 @@ Needs Python 3.12+ and [uv](https://github.com/astral-sh/uv).
    uv run playwright install-deps
    ```
 
-2. Copy `.env.example` to `.env` and fill in the Apple push (APNs) key:
-   ```
-   APNS_KEY="-----BEGIN PRIVATE KEY-----
-   ...
-   -----END PRIVATE KEY-----"
-   APNS_KEY_ID=your-key-id
-   APNS_TEAM_ID=your-team-id
-   ```
-
-3. Log in at nytimes.com/games/wordle, export the cookies as JSON with a browser extension, and save them as
+2. Log in at nytimes.com/games/wordle, export the cookies as JSON with a browser extension, and save them as
    `secrets/cookies.json`. It is a list of objects with `name`, `value`, `domain`, `path`, `sameSite`, `secure`,
    `httpOnly` and `expirationDate`. The `NYT-S` cookie is the login. When it runs out, Hub gets a
    "NYT login expired" alert and the cookies need exporting again.
 
 On the Pi it runs as `projects_wordle-alarm` on port 5011, and `deploy install` also installs Chromium.
-`deploy secrets` only syncs `.env`, so copy `secrets/cookies.json` to the Pi yourself.
+Copy `secrets/cookies.json` to the Pi yourself.
 
 ## Running
 
@@ -61,11 +52,10 @@ localhost only and relies on Cloudflare Access in front of `wordle-alarm.mnalava
 | `POST /api/solve` | Finish today's puzzle now; does nothing if it is already done |
 | `GET /api/settings` | `reminders` (four of `{time, enabled}`), `auto_solve` (`{time, enabled}`), `practice_enabled` and `quiet_once_played` |
 | `PUT /api/settings` | Replace all the settings, in the same shape; `400` if anything is missing or invalid |
-| `POST /api/push-token` | Store the phone's push token (`{"token": "<hex>"}`) |
 
 Checks and solves return `202` and run in the scheduler loop, so only one browser is ever open.
 
-Pushes use Apple's sandbox host because Hub is development-signed. A failed push is only logged.
+Alerts go to Hub through [service-monitor](https://github.com/momonala/service-monitor) on the same machine, at `service_monitor_url` in `pyproject.toml`. A failed one is only logged.
 
 ## How it fits together
 
@@ -73,7 +63,7 @@ Pushes use Apple's sandbox host because Hub is development-signed. A failed push
 flowchart LR
     subgraph External
         NYT[NYT Wordle]
-        APNs[Apple push]
+        Monitor[service-monitor]
         Hub[Hub iOS app]
     end
     subgraph Storage
@@ -97,8 +87,8 @@ flowchart LR
     Today --> API
     Main -->|read answer and guesses| NYT
     Main -->|solve in a browser| NYT
-    Main -->|alerts| APNs
-    APNs --> Hub
+    Main -->|alerts| Monitor
+    Monitor --> Hub
     CSV -->|word list| Solver
     Main -->|auto-solve| Solver
 ```
@@ -121,12 +111,11 @@ src/
 ├── solver.py       # Solver, and playing its guesses in the browser
 ├── today.py        # Today's state, answer and games
 ├── settings.py     # The alarm schedule edited from Hub
-├── push.py         # Push notifications through APNs
+├── push.py         # Alerts to Hub through service-monitor
 ├── auth.py         # Loads the NYT cookies
 ├── page_utils.py   # Dismisses NYT's cookie banner
-├── config.py       # Port and project name from pyproject.toml
-└── env.py          # Loads the APNs key from .env
+└── config.py       # Settings from pyproject.toml
 cache/today.json    # Today's record (gitignored)
-data/               # Phone's push token and alarm settings (gitignored)
+data/               # Alarm settings (gitignored)
 secrets/            # NYT cookies (gitignored)
 ```

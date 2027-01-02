@@ -32,7 +32,6 @@ port = "flask_port"
 hostname = "wordle-alarm"
 
 [project.scripts]
-config = "src.config:main"
 main = "src.main:main"
 
 [build-system]
